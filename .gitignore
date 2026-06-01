@@ -1,0 +1,10 @@
+data/
+checkpoints/
+__pycache__/
+*.pyc
+*.pyo
+.vscode/
+.ivy2/
+.DS_Store
+.idea/
+.python-version
