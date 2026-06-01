@@ -4,13 +4,19 @@ from pyspark.sql.types import StructType, StructField, StringType, DoubleType, L
 # Configurations
 FRAUD_THRESHOLD = 1000
 OUTPUT_MODE = "update"
-SINK_FORMAT = "console"
-KAFKA_JAR_PACKAGE = "org.apache.spark:spark-sql-kafka-0-10_2.12:3.5.6"
+KAFKA_JAR_PACKAGE = "org.apache.spark:spark-sql-kafka-0-10_2.12:3.5.6,org.postgresql:postgresql:42.6.0"
 WINDOW_DURATION = "10 minutes"
 WATERMARK_DELAY = "10 minutes"
 BOOTSTRAP_SERVERS = "localhost:9092"
 TOPIC = "transactions"
 CHECKPOINT_PATH = "./checkpoints/alerts"
+POSTGRES_URL = "jdbc:postgresql://localhost:5434/frauddb"
+POSTGRES_TABLE = "fraud_alerts"
+POSTGRES_PROPERTIES = {
+    "user": "fraud_user",
+    "password": "fraud_pass",
+    "driver": "org.postgresql.Driver"
+}
 
 def build_spark_session(app_name: str, jar_package) -> SparkSession:
     return (
@@ -45,6 +51,30 @@ def add_event_time(df: DataFrame, unix_col: str, ts_col: str) -> DataFrame:
         to_timestamp(from_unixtime(col(unix_col)))
     )
 
+def write_alerts(df: DataFrame, checkpoint_path: str):
+    return (
+        df.writeStream
+        .foreachBatch(write_batch_to_postgres)
+        .option("checkpointLocation", checkpoint_path)
+        .outputMode("update")
+        .start()
+    )
+
+def write_batch_to_postgres(batch_df, batch_id):
+    batch_df = batch_df.select(
+        col("window.start").alias("window_start"),
+        col("window.end").alias("window_end"),
+        col("cc_num"),
+        col("total_amt"),
+        col("is_suspicious")
+    )
+    batch_df.write.jdbc(
+        url=POSTGRES_URL,
+        table=POSTGRES_TABLE,
+        mode="append",
+        properties=POSTGRES_PROPERTIES
+    )
+    
 def main():
     schema = StructType([
         StructField("trans_num", StringType()),
@@ -76,13 +106,8 @@ def main():
                     ) \
                     .filter(col("is_suspicious") == True)
     
-    alerts.writeStream \
-    .format(SINK_FORMAT) \
-    .option("truncate", False) \
-    .option("checkpointLocation", CHECKPOINT_PATH) \
-    .outputMode(OUTPUT_MODE) \
-    .start() \
-    .awaitTermination()
+    streaming_query = write_alerts(df=alerts, checkpoint_path=CHECKPOINT_PATH)
+    streaming_query.awaitTermination()
 
 if __name__ == '__main__':
     main()
